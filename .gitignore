@@ -1,0 +1,26 @@
+# Virtual environment — never commit
+venv/
+.venv/
+env/
+
+# Python cache
+__pycache__/
+*.py[cod]
+*$py.class
+
+# Secrets / local config
+.env
+.env.*
+
+# Tooling / IDE
+.pytest_cache/
+.venv
+*.egg-info/
+build/
+dist/
+.idea/
+.vscode/
+
+# OS files
+Thumbs.db
+Desktop.ini
