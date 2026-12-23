@@ -1,0 +1,4 @@
+numpy>=1.24,<3
+opencv-python>=4.8,<5
+supervision==0.27.0  # exposes sv.ByteTrack used by ByteTrackBackend
+pytest>=8,<10
