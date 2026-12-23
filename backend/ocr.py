@@ -15,6 +15,7 @@ Design rules:
     when the heavyweight engine is not installed.
 """
 
+import threading
 from dataclasses import dataclass
 from typing import Optional, Protocol
 
@@ -26,10 +27,21 @@ import numpy as np
 MIN_CONFIDENCE = 0.5            # words below this are NOT trusted as text
 MAX_IMAGE_BYTES = 5 * 1024 * 1024  # 5 MB upload cap for a manual still photo
 UPSCALE_BELOW_PX = 1000         # images smaller than this get upscaled 2x
+# Decoded-image caps (checked in decode_image, before any OCR work):
+# a small compressed file can still decompress to a huge bitmap, so
+# byte size alone is not a memory bound. Typical phone photos are
+# ~12 MP; 25 MP / 8000 px per side is a generous prototype ceiling.
+MAX_IMAGE_WIDTH_PX = 8000
+MAX_IMAGE_HEIGHT_PX = 8000
+MAX_IMAGE_PIXELS = 25_000_000
 
 
 class OcrUnavailableError(RuntimeError):
     """Raised when no OCR engine package is installed/usable."""
+
+
+class ImageTooLargeError(ValueError):
+    """Raised when a decoded image exceeds the dimension/pixel caps."""
 
 
 @dataclass
@@ -95,18 +107,33 @@ class EasyOcrEngine:
     docs/ocr-engine-evaluation.md). If it is not installed, this
     raises OcrUnavailableError -- callers turn that into a safe
     "unavailable" result / HTTP 503, never a crash or fake text.
+
+    The Reader (expensive model load) is a CLASS-level singleton,
+    created once via double-checked locking: concurrent requests
+    share it safely instead of each rebuilding the model, and every
+    EasyOcrEngine instance reuses the same Reader.
     """
 
-    def extract_words(self, image: np.ndarray) -> list[OcrWord]:
-        try:
-            import easyocr  # heavy: pulls in PyTorch on first import
-        except ImportError as exc:
-            raise OcrUnavailableError(
-                "EasyOCR is not installed. Install it (and PyTorch) "
-                "to enable backend OCR; see docs/ocr-engine-evaluation.md."
-            ) from exc
+    _reader = None
+    _reader_lock = threading.Lock()
 
-        reader = easyocr.Reader(["en"], gpu=False, verbose=False)
+    @classmethod
+    def _get_reader(cls):
+        if cls._reader is None:
+            with cls._reader_lock:
+                if cls._reader is None:
+                    try:
+                        import easyocr  # heavy: pulls in PyTorch on first import
+                    except ImportError as exc:
+                        raise OcrUnavailableError(
+                            "EasyOCR is not installed. Install it (and PyTorch) "
+                            "to enable backend OCR; see docs/ocr-engine-evaluation.md."
+                        ) from exc
+                    cls._reader = easyocr.Reader(["en"], gpu=False, verbose=False)
+        return cls._reader
+
+    def extract_words(self, image: np.ndarray) -> list[OcrWord]:
+        reader = self._get_reader()
         raw_results = reader.readtext(image)
         # EasyOCR returns (box, text, confidence) tuples per word/line.
         return [
@@ -119,14 +146,31 @@ class EasyOcrEngine:
 def decode_image(image_bytes: bytes) -> Optional[np.ndarray]:
     """Decode uploaded image bytes to a BGR numpy array, or None.
 
-    Returns None (never raises) for undecodable input so the API can
-    answer HTTP 422 instead of crashing.
+    Returns None for undecodable input so the API can answer HTTP 422
+    instead of crashing. Raises ImageTooLargeError when the decoded
+    bitmap exceeds MAX_IMAGE_WIDTH_PX / MAX_IMAGE_HEIGHT_PX /
+    MAX_IMAGE_PIXELS, so oversized images are rejected before any
+    expensive OCR preprocessing or engine work (the API maps this
+    to HTTP 413).
     """
     if not image_bytes:
         return None
     array = np.frombuffer(image_bytes, dtype=np.uint8)
     decoded = cv2.imdecode(array, cv2.IMREAD_COLOR)
-    return decoded  # None when the bytes are not a decodable image
+    if decoded is None:
+        return None  # not a decodable image
+    height, width = decoded.shape[:2]
+    if (
+        width > MAX_IMAGE_WIDTH_PX
+        or height > MAX_IMAGE_HEIGHT_PX
+        or width * height > MAX_IMAGE_PIXELS
+    ):
+        raise ImageTooLargeError(
+            f"Decoded image is {width}x{height} ({width * height} pixels), "
+            f"exceeding the {MAX_IMAGE_PIXELS}-pixel / "
+            f"{MAX_IMAGE_WIDTH_PX}x{MAX_IMAGE_HEIGHT_PX} limit."
+        )
+    return decoded
 
 
 def preprocess_image(image: np.ndarray) -> np.ndarray:

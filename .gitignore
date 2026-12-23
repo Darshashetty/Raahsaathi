@@ -24,3 +24,9 @@ dist/
 # OS files
 Thumbs.db
 Desktop.ini
+
+# Downloaded model weights / validation images (never commit)
+models/
+*.pt
+*.onnx
+*.engine

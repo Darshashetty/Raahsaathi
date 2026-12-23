@@ -11,6 +11,7 @@ module must never be used to tell a user it is safe to cross a road.
 To tune behaviour, change the constants here -- nowhere else.
 """
 
+import math
 from dataclasses import dataclass
 from enum import Enum
 from typing import Optional
@@ -112,18 +113,41 @@ def assess_risk(
 
     Raises:
         ValueError: empty object_name, confidence outside [0, 1],
-            or distance_m < 0. (Via the API, Pydantic rejects bad
-            confidence/distance first with HTTP 422; this guard
-            protects direct/internal callers.)
+            distance_m < 0, or any non-finite / boolean / non-numeric
+            confidence or distance value. (Via the API, Pydantic
+            rejects bad confidence/distance first with HTTP 422; this
+            guard protects direct/internal callers. Invalid numerics
+            must never fall through to a LOW/"looks safe" result --
+            e.g. NaN comparisons are all False, which would otherwise
+            land in the LOW band.)
     """
     # --- Input validation (defence in depth) --------------------------------
     if not isinstance(object_name, str) or not object_name.strip():
         raise ValueError(f"object_name must be a non-empty string, got {object_name!r}")
     object_name = object_name.strip()
+    # bool is a subclass of int (True == 1.0), so reject it explicitly
+    # before any numeric check; then require a real, finite number.
+    if isinstance(confidence, bool):
+        raise ValueError(
+            f"confidence must be a finite number in [0, 1], not a boolean, got {confidence!r}"
+        )
+    if not isinstance(confidence, (int, float)) or not math.isfinite(confidence):
+        raise ValueError(
+            f"confidence must be a finite number in [0, 1], got {confidence!r}"
+        )
     if not 0.0 <= confidence <= 1.0:
         raise ValueError(f"confidence must be in [0, 1], got {confidence}")
-    if distance_m is not None and distance_m < 0:
-        raise ValueError(f"distance_m must be >= 0 or None, got {distance_m}")
+    if distance_m is not None:
+        if isinstance(distance_m, bool):
+            raise ValueError(
+                f"distance_m must be a finite number >= 0 or None, not a boolean, got {distance_m!r}"
+            )
+        if not isinstance(distance_m, (int, float)) or not math.isfinite(distance_m):
+            raise ValueError(
+                f"distance_m must be a finite number >= 0 or None, got {distance_m!r}"
+            )
+        if distance_m < 0:
+            raise ValueError(f"distance_m must be >= 0 or None, got {distance_m}")
     if distance_source is not None:
         if not isinstance(distance_source, str):
             raise ValueError(f"distance_source must be a string or None, got {distance_source!r}")

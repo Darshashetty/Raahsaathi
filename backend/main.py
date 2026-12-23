@@ -1,6 +1,9 @@
 
-from fastapi import FastAPI, File, HTTPException, UploadFile
+import logging
+
+from fastapi import FastAPI, File, HTTPException, Request, UploadFile
 from fastapi.responses import JSONResponse
+from starlette.concurrency import run_in_threadpool
 
 from backend.schemas import (
     DetectionInput,
@@ -13,6 +16,14 @@ from backend.schemas import (
     detection_is_stale,
     detection_timestamp_delta,
 )
+from backend.danger_intelligence import (
+    FrameHistory,
+    Observation,
+    classify_path_overlap,
+    effective_path_overlap,
+    summarize_scene,
+    warning_priority,
+)
 from backend.risk_assessment import RiskLevel, assess_risk
 
 app = FastAPI(
@@ -20,6 +31,66 @@ app = FastAPI(
     description="Backend for the RaahSaathi assistive navigation system",
     version="1.0"
 )
+
+logger = logging.getLogger(__name__)
+
+# --- Request hardening: body-size limits + structured 500s ---------------------
+# JSON frame payloads are small (bounded further by
+# MAX_DETECTIONS_PER_FRAME in schemas.py); /ocr allows its documented
+# 5 MB file plus multipart overhead. Oversized bodies are rejected
+# with 413 before parsing/scoring. Handlers for unexpected errors
+# return structured JSON (no traceback leakage) and log the failure.
+MAX_JSON_BODY_BYTES = 1 * 1024 * 1024
+MAX_OCR_BODY_BYTES = 6 * 1024 * 1024
+
+
+class RequestBodySizeLimitMiddleware:
+    """Pure-ASGI guard: reject requests whose Content-Length exceeds
+    the per-path limit with a structured 413, before body parsing."""
+
+    def __init__(self, app):
+        self.app = app
+
+    async def __call__(self, scope, receive, send):
+        if scope.get("type") == "http" and scope.get("method") in {
+            "POST", "PUT", "PATCH",
+        }:
+            limit = (
+                MAX_OCR_BODY_BYTES
+                if scope.get("path") == "/ocr"
+                else MAX_JSON_BODY_BYTES
+            )
+            for name, value in scope.get("headers", []):
+                if name.lower() == b"content-length":
+                    try:
+                        size = int(value)
+                    except (TypeError, ValueError):
+                        size = 0
+                    if size > limit:
+                        response = JSONResponse(
+                            status_code=413,
+                            content={
+                                "detail": f"Request body exceeds the {limit}-byte limit."
+                            },
+                        )
+                        await response(scope, receive, send)
+                        return
+        await self.app(scope, receive, send)
+
+
+app.add_middleware(RequestBodySizeLimitMiddleware)
+
+
+async def _unhandled_exception_handler(request: Request, exc: Exception):
+    logger.exception(
+        "Unhandled error on %s %s", request.method, request.url.path
+    )
+    return JSONResponse(
+        status_code=500, content={"detail": "Internal server error"}
+    )
+
+
+app.add_exception_handler(Exception, _unhandled_exception_handler)
 
 
 @app.get("/")
@@ -84,6 +155,16 @@ def _assess_detection(detection, reference_timestamp):
     return result, is_stale
 
 
+# Shared temporal state for trend/prediction analysis (Part 6).
+# Thread-safe inside FrameHistory; resettable for tests.
+_frame_history = FrameHistory()
+
+
+def reset_danger_history() -> None:
+    """Clear trend/prediction history (tests / session boundaries)."""
+    _frame_history.reset()
+
+
 @app.post("/detections", response_model=DetectionRiskResponse)
 def receive_detection(data: DetectionInput):
     # HTTP layer only: validate (Pydantic, above), delegate logic
@@ -129,6 +210,8 @@ def analyze_frame(data: FrameAnalysisRequest):
     )
 
     processed = []
+    observations: list[Observation] = []
+    scene_info: list[dict] = []
     stale_count = 0
     for detection in data.detections:
         # Risk first, in input order (shared helper: Phase 2 scoring
@@ -138,6 +221,36 @@ def analyze_frame(data: FrameAnalysisRequest):
         result, is_stale = _assess_detection(detection, reference_timestamp)
         if is_stale:
             stale_count += 1
+
+        # Path-centric intelligence (Part 6.1): same risk level, plus
+        # where the object sits relative to the potential path. The
+        # reliability gate discards producer overlap computed from
+        # low/unavailable segmentation to unknown (defence in depth).
+        effective_overlap = effective_path_overlap(
+            detection.path_overlap_fraction, data.walkability_reliability
+        )
+        path_status = classify_path_overlap(effective_overlap)
+        priority = warning_priority(result.risk_level.value, path_status)
+        uncertainty = result.risk_level == RiskLevel.UNKNOWN
+        observations.append(
+            Observation(
+                tracking_id=detection.tracking_id,
+                risk_level=result.risk_level.value,
+                distance_m=detection.distance_m,
+                distance_source=detection.distance_source,
+                timestamp=detection.timestamp,
+            )
+        )
+        scene_info.append(
+            {
+                "risk_level": result.risk_level.value,
+                "path_status": path_status,
+                "confidence": result.confidence,
+                "is_stale": is_stale,
+                "tracking_id": detection.tracking_id,
+                "path_overlap_fraction": effective_overlap,
+            }
+        )
 
         # tracking_id / bounding_box / timestamp travel alongside the
         # risk fields the AI and Android teams need (and are the
@@ -160,8 +273,15 @@ def analyze_frame(data: FrameAnalysisRequest):
                 ),
                 "timestamp": detection.timestamp,
                 "is_stale": is_stale,
+                "path_overlap_fraction": effective_overlap,
+                "path_status": path_status,
+                "warning_priority": priority,
+                "uncertainty": uncertainty,
             }
         )
+
+    # Trends/predictions consume Member 2 tracking IDs as-is (Part 6.2/6.3).
+    trend_report = _frame_history.record_frame(reference_timestamp, observations)
 
     return {
         "frame_id": data.frame_id,
@@ -169,6 +289,17 @@ def analyze_frame(data: FrameAnalysisRequest):
         "processed_detections": processed,
         "timestamp": data.timestamp,
         "stale_detection_count": stale_count,
+        "scene_metadata": summarize_scene(
+            scene_info,
+            perception_processing_ms=data.perception_processing_ms,
+        ),
+        "risk_trend": {
+            "trends": trend_report["trends"],
+            "disappeared": trend_report["disappeared"],
+            "stale_observations": trend_report["stale_observations"],
+            "untracked_count": trend_report["untracked_count"],
+        },
+        "predictions": trend_report["predictions"],
     }
 
 
@@ -185,53 +316,85 @@ def get_ocr_engine():
     return EasyOcrEngine()
 
 
-@app.post("/ocr", response_model=OcrResponse)
-async def recognize_uploaded_image(file: UploadFile = File(...)):
-    """OCR one uploaded still image -> structured, honest JSON.
+def _ocr_unavailable_response(message: str) -> JSONResponse:
+    """Structured 503 body (same shape as OcrResponse): OCR is
+    unavailable, text is empty -- never fabricated."""
+    logger.warning("OCR unavailable: %s", message)
+    return JSONResponse(
+        status_code=503,
+        content={
+            "status": "unavailable",
+            "recognized_text": "",
+            "confidence": 0.0,
+            "words": [],
+            "low_confidence_words": [],
+            "should_read_aloud": False,
+            "message": message,
+        },
+    )
 
-    Validation: non-image uploads and undecodable bytes -> HTTP 422;
-    oversized uploads -> HTTP 413. If no OCR engine is usable the
-    endpoint returns HTTP 503 with status "unavailable" and empty
-    text -- recognised text is never invented.
+
+def _process_ocr_upload(image_bytes: bytes):
+    """All blocking OCR work (decode + recognize), for the threadpool.
+
+    Dependency failures (backend.ocr / OpenCV / EasyOCR missing) map
+    to a structured 503. Oversized uploads/decoded images -> 413,
+    undecodable bytes -> 422. Any OTHER exception (a programming
+    error) deliberately propagates as HTTP 500 so bugs surface
+    instead of being disguised as "engine unavailable".
     """
-    from backend.ocr import MAX_IMAGE_BYTES, decode_image, recognize_text
+    try:
+        from backend.ocr import (
+            MAX_IMAGE_BYTES,
+            ImageTooLargeError,
+            decode_image,
+            recognize_text,
+        )
+    except ImportError as exc:
+        return _ocr_unavailable_response(
+            f"OCR dependencies are unavailable: {exc}"
+        )
 
-    content_type = (file.content_type or "").lower()
-    if content_type and not content_type.startswith("image/"):
-        raise HTTPException(status_code=422, detail="Uploaded file is not an image.")
-
-    image_bytes = await file.read()
     if len(image_bytes) > MAX_IMAGE_BYTES:
         raise HTTPException(
             status_code=413,
             detail=f"Image exceeds the {MAX_IMAGE_BYTES}-byte upload limit.",
         )
 
-    image = decode_image(image_bytes)
+    try:
+        image = decode_image(image_bytes)
+    except ImageTooLargeError as exc:
+        raise HTTPException(status_code=413, detail=str(exc)) from exc
     if image is None:
         raise HTTPException(
             status_code=422, detail="Uploaded file could not be decoded as an image."
         )
 
-    try:
-        result = recognize_text(image, engine=get_ocr_engine())
-    except Exception as exc:  # engine failure: never fake text, never 500
-        return JSONResponse(
-            status_code=503,
-            content={
-                "status": "unavailable",
-                "recognized_text": "",
-                "confidence": 0.0,
-                "words": [],
-                "low_confidence_words": [],
-                "should_read_aloud": False,
-                "message": f"OCR engine unavailable: {exc}",
-            },
-        )
-
+    # OcrUnavailableError is converted to a safe "unavailable" result
+    # inside recognize_text; anything else propagates (see docstring).
+    result = recognize_text(image, engine=get_ocr_engine())
     if result.status == "unavailable":
-        return JSONResponse(status_code=503, content=result.to_dict())
+        return _ocr_unavailable_response(result.message)
     return result.to_dict()
+
+
+@app.post("/ocr", response_model=OcrResponse)
+async def recognize_uploaded_image(file: UploadFile = File(...)):
+    """OCR one uploaded still image -> structured, honest JSON.
+
+    Validation: non-image uploads and undecodable bytes -> HTTP 422;
+    oversized uploads/decoded images -> HTTP 413. If OCR dependencies
+    or the engine are unavailable the endpoint returns HTTP 503 with
+    status "unavailable" and empty text -- recognised text is never
+    invented. Decoding/OCR run in a threadpool so blocking work
+    never stalls the event loop (and other requests) while processing.
+    """
+    content_type = (file.content_type or "").lower()
+    if content_type and not content_type.startswith("image/"):
+        raise HTTPException(status_code=422, detail="Uploaded file is not an image.")
+
+    image_bytes = await file.read()
+    return await run_in_threadpool(_process_ocr_upload, image_bytes)
 
 
 # --- Phase 9: road safety (POST /road-safety) -----------------------------------

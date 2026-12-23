@@ -287,13 +287,26 @@ def assess_road_scene(
     """
     hazards: list[RoadHazard] = []
     category_counts: dict[str, int] = {}
-    signal_states: list[str] = []
+    # Traffic-light observations split by reliability. A light is
+    # UNRELIABLE when its Phase 2 risk collapsed to UNKNOWN -- low
+    # confidence, missing distance, unknown distance source, or a
+    # stale detection (the API layer forces UNKNOWN for those; see
+    # main._assess_detection). Unreliable colours must never surface
+    # as an unqualified red/amber/green summary (audit finding H1).
+    reliable_signals: list[str] = []
+    traffic_light_count = 0
+    unreliable_light_count = 0
 
     for item in items:
         category = road_category(item.object_name)
         category_counts[category] = category_counts.get(category, 0) + 1
         if category == "traffic_light":
-            signal_states.append((item.signal_state or "unknown").strip().lower())
+            traffic_light_count += 1
+            state = (item.signal_state or "unknown").strip().lower()
+            if item.risk.risk_level == RiskLevel.UNKNOWN:
+                unreliable_light_count += 1
+            elif state in ("red", "amber", "green"):
+                reliable_signals.append(state)
         hazard = _hazard_for(item, category)
         if hazard is not None:
             hazards.append(hazard)
@@ -301,10 +314,12 @@ def assess_road_scene(
     # Most urgent first, reusing the alert manager's priority numbers.
     hazards.sort(key=lambda h: PRIORITY_BY_RISK_LEVEL[h.risk_level])
 
-    # Traffic-light summary: conflicting colours must NEVER resolve to
-    # a single "go" interpretation -- report the conflict honestly.
-    known = {s for s in signal_states if s in ("red", "amber", "green")}
-    if not signal_states:
+    # Traffic-light summary derives ONLY from reliable observations:
+    # conflicting reliable colours must NEVER resolve to a single
+    # "go" interpretation, and lights whose reliability cannot be
+    # established report "unknown", never a bare colour.
+    known = set(reliable_signals)
+    if traffic_light_count == 0:
         light_summary = "none"
     elif len(known) > 1:
         light_summary = "conflicting"
@@ -314,11 +329,18 @@ def assess_road_scene(
         light_summary = "unknown"
 
     uncertainty_notes: list[str] = []
-    if signal_states:
+    if traffic_light_count:
         uncertainty_notes.append(
             "Traffic light state comes from camera detection in a "
             "single frame; it may change, be occluded, or belong to "
             "a different direction. It never confirms crossing is safe."
+        )
+    if unreliable_light_count:
+        uncertainty_notes.append(
+            "Some traffic-light detections were unreliable (low "
+            "confidence, stale, or missing/unknown-source distance) "
+            "and were excluded from the signal summary; if no reliable "
+            "colour is reported, treat the signal state as unknown."
         )
     if light_summary == "conflicting":
         uncertainty_notes.append(

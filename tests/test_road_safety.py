@@ -261,3 +261,114 @@ def test_road_safety_endpoint_missing_distance_stays_unknown():
     assert hazard["risk_level"] == "UNKNOWN"
     assert hazard["distance_m"] is None
     assert hazard["uncertainty"] is True
+
+
+# --- Priority 2 (H1): traffic_light_summary must only use RELIABLE signals -------
+# Reliable = the Phase 2 risk did NOT collapse to UNKNOWN (low confidence,
+# missing/unknown-source distance, and stale detections all land there).
+
+def _item_with_source(distance_source, distance_m=8.0, signal_state="green"):
+    return AssessedRoadDetection(
+        object_name="traffic light",
+        confidence=0.9,
+        distance_m=distance_m,
+        signal_state=signal_state,
+        risk=assess_risk("traffic light", 0.9, distance_m,
+                         distance_source=distance_source),
+    )
+
+
+def _stale_item(signal_state="green"):
+    # Exactly what main._assess_detection produces for a stale detection.
+    from dataclasses import replace as _replace
+
+    from backend.risk_assessment import RiskLevel
+
+    base = item("traffic light", distance_m=8.0, signal_state=signal_state)
+    stale_risk = _replace(
+        base.risk, risk_level=RiskLevel.UNKNOWN,
+        reason="Detection timestamp is stale (20.0 s older than the frame); "
+               "treated as UNKNOWN, not as current.",
+    )
+    return AssessedRoadDetection(
+        object_name=base.object_name, confidence=base.confidence,
+        distance_m=base.distance_m, signal_state=base.signal_state,
+        risk=stale_risk,
+    )
+
+
+def test_low_confidence_green_summary_is_unknown_not_green():
+    result = assess([item("traffic light", confidence=0.3, distance_m=8.0,
+                          signal_state="green")])
+    assert result.hazards[0].risk_level.value == "UNKNOWN"
+    assert result.hazards[0].uncertainty is True
+    assert result.traffic_light_summary == "unknown"
+    assert any("unreliable" in note for note in result.uncertainty_notes)
+
+
+def test_stale_green_summary_is_unknown_not_green():
+    result = assess([_stale_item("green")])
+    assert result.hazards[0].risk_level.value == "UNKNOWN"
+    assert result.traffic_light_summary == "unknown"
+    assert any("unreliable" in note for note in result.uncertainty_notes)
+
+
+def test_unknown_distance_source_green_summary_is_unknown():
+    result = assess([_item_with_source("unknown", signal_state="green")])
+    assert result.hazards[0].risk_level.value == "UNKNOWN"
+    assert result.traffic_light_summary == "unknown"
+
+
+def test_missing_distance_green_summary_is_unknown():
+    result = assess([item("traffic light", distance_m=None, signal_state="green")])
+    assert result.traffic_light_summary == "unknown"
+
+
+def test_reliable_green_red_amber_summaries_preserved():
+    assert assess([item("traffic light", distance_m=8.0,
+                        signal_state="green")]).traffic_light_summary == "green"
+    assert assess([item("traffic light", distance_m=8.0,
+                        signal_state="red")]).traffic_light_summary == "red"
+    # "amber" is this system's yellow-signal vocabulary value.
+    assert assess([item("traffic light", distance_m=8.0,
+                        signal_state="amber")]).traffic_light_summary == "amber"
+
+
+def test_mixed_reliability_summary_uses_only_reliable_light():
+    result = assess([
+        item("traffic light", distance_m=8.0, signal_state="red"),      # reliable
+        item("traffic light", confidence=0.3, distance_m=8.0,
+             signal_state="green"),                                     # unreliable
+    ])
+    assert result.traffic_light_summary == "red"  # not green, not conflicting
+    assert any("unreliable" in note for note in result.uncertainty_notes)
+
+
+def test_only_unreliable_lights_of_different_colours_is_unknown_not_conflicting():
+    result = assess([
+        item("traffic light", confidence=0.3, distance_m=8.0, signal_state="red"),
+        _stale_item("green"),
+    ])
+    assert result.traffic_light_summary == "unknown"
+
+
+def test_no_traffic_lights_summary_remains_none():
+    result = assess([item("car", distance_m=0.8)])
+    assert result.traffic_light_summary == "none"
+
+
+def test_road_safety_endpoint_stale_green_summary_is_unknown():
+    response = client.post("/road-safety", json={
+        "frame_id": "road-stale-h1",
+        "timestamp": 100.0,
+        "detections": [
+            {"object_name": "traffic light", "confidence": 0.9,
+             "distance_m": 10.0, "distance_source": "sensor",
+             "signal_state": "green", "timestamp": 80.0},
+        ],
+    })
+    assert response.status_code == 200, response.text
+    road = response.json()["road_safety"]
+    assert road["stale_detection_count"] == 1
+    assert road["hazards"][0]["risk_level"] == "UNKNOWN"
+    assert road["traffic_light_summary"] == "unknown"

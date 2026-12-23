@@ -1,0 +1,278 @@
+{
+  "description": "MOCK Member 1/2 detection+tracking inputs for Member 3 integration testing. These are hand-written JSON payloads simulating future detector/tracker output - NO real YOLO detection or tracking is implemented anywhere in this repository yet.",
+  "clock_note": "All timestamps in one payload use one shared producer clock (seconds, relative). Staleness is judged within the frame against the frame timestamp (or the newest detection timestamp).",
+  "scenarios": [
+    {
+      "name": "person_nearby",
+      "description": "Person close to the user, legacy payload without distance_source.",
+      "endpoint": "/analyze-frame",
+      "payload": {
+        "frame_id": "mock-person-001",
+        "detections": [
+          {"object_name": "person", "confidence": 0.92, "distance_m": 0.8,
+           "tracking_id": 7,
+           "bounding_box": {"x_min": 100, "y_min": 50, "x_max": 200, "y_max": 300},
+           "timestamp": 12.5}
+        ]
+      },
+      "expected_status": 200,
+      "expected": [
+        {"object": "person", "risk_level": "HIGH", "distance_m": 0.8,
+         "distance_is_measured": false, "is_stale": false}
+      ]
+    },
+    {
+      "name": "vehicle_detected",
+      "description": "Car a few metres away with estimated distance (vehicle upgrade LOW -> MEDIUM).",
+      "endpoint": "/analyze-frame",
+      "payload": {
+        "frame_id": "mock-vehicle-001",
+        "timestamp": 30.0,
+        "detections": [
+          {"object_name": "car", "confidence": 0.9, "distance_m": 4.0,
+           "distance_source": "estimated", "tracking_id": 3,
+           "bounding_box": {"x_min": 300, "y_min": 200, "x_max": 520, "y_max": 360},
+           "timestamp": 29.8}
+        ]
+      },
+      "expected_status": 200,
+      "expected": [
+        {"object": "car", "risk_level": "MEDIUM", "distance_m": 4.0,
+         "distance_source": "estimated", "distance_is_measured": false,
+         "is_stale": false}
+      ]
+    },
+    {
+      "name": "static_obstacle",
+      "description": "Static chair well away, sensor-measured distance.",
+      "endpoint": "/analyze-frame",
+      "payload": {
+        "frame_id": "mock-static-001",
+        "timestamp": 10.0,
+        "detections": [
+          {"object_name": "chair", "confidence": 0.9, "distance_m": 5.0,
+           "distance_source": "sensor", "tracking_id": 5, "timestamp": 9.9}
+        ]
+      },
+      "expected_status": 200,
+      "expected": [
+        {"object": "chair", "risk_level": "LOW", "distance_m": 5.0,
+         "distance_source": "sensor", "distance_is_measured": true,
+         "is_stale": false}
+      ]
+    },
+    {
+      "name": "moving_obstacle_with_tracking_id",
+      "description": "Bicycle (moving vehicle) tracked across frames, close with estimated distance.",
+      "endpoint": "/analyze-frame",
+      "payload": {
+        "frame_id": "mock-moving-001",
+        "timestamp": 20.5,
+        "detections": [
+          {"object_name": "bicycle", "confidence": 0.88, "distance_m": 1.8,
+           "distance_source": "estimated", "tracking_id": 42,
+           "bounding_box": {"x_min": 150, "y_min": 180, "x_max": 260, "y_max": 320},
+           "timestamp": 20.2}
+        ]
+      },
+      "expected_status": 200,
+      "expected": [
+        {"object": "bicycle", "risk_level": "HIGH", "distance_m": 1.8,
+         "distance_source": "estimated", "distance_is_measured": false,
+         "tracking_id": 42, "is_stale": false}
+      ]
+    },
+    {
+      "name": "missing_distance",
+      "description": "Dog detected but no reliable distance: must stay null/UNKNOWN, never invented.",
+      "endpoint": "/analyze-frame",
+      "payload": {
+        "frame_id": "mock-missing-dist-001",
+        "timestamp": 15.0,
+        "detections": [
+          {"object_name": "dog", "confidence": 0.9, "distance_m": null,
+           "tracking_id": 9, "timestamp": 14.9}
+        ]
+      },
+      "expected_status": 200,
+      "expected": [
+        {"object": "dog", "risk_level": "UNKNOWN", "distance_m": null,
+         "is_stale": false}
+      ]
+    },
+    {
+      "name": "estimated_distance",
+      "description": "Person close by with ESTIMATED distance: HIGH band, but never labelled measured.",
+      "endpoint": "/analyze-frame",
+      "payload": {
+        "frame_id": "mock-estimated-001",
+        "timestamp": 40.0,
+        "detections": [
+          {"object_name": "person", "confidence": 0.91, "distance_m": 0.8,
+           "distance_source": "estimated", "tracking_id": 8,
+           "timestamp": 39.9}
+        ]
+      },
+      "expected_status": 200,
+      "expected": [
+        {"object": "person", "risk_level": "HIGH", "distance_m": 0.8,
+         "distance_source": "estimated", "distance_is_measured": false}
+      ]
+    },
+    {
+      "name": "sensor_measured_distance",
+      "description": "Person close by with SENSOR-measured distance: HIGH and measured.",
+      "endpoint": "/analyze-frame",
+      "payload": {
+        "frame_id": "mock-sensor-001",
+        "timestamp": 40.0,
+        "detections": [
+          {"object_name": "person", "confidence": 0.91, "distance_m": 0.8,
+           "distance_source": "sensor", "tracking_id": 8,
+           "timestamp": 39.9}
+        ]
+      },
+      "expected_status": 200,
+      "expected": [
+        {"object": "person", "risk_level": "HIGH", "distance_m": 0.8,
+         "distance_source": "sensor", "distance_is_measured": true}
+      ]
+    },
+    {
+      "name": "low_confidence_detection",
+      "description": "Close car but confidence below the 0.5 reliability line: UNKNOWN.",
+      "endpoint": "/analyze-frame",
+      "payload": {
+        "frame_id": "mock-lowconf-001",
+        "timestamp": 25.0,
+        "detections": [
+          {"object_name": "car", "confidence": 0.32, "distance_m": 0.6,
+           "distance_source": "sensor", "tracking_id": 2, "timestamp": 24.9}
+        ]
+      },
+      "expected_status": 200,
+      "expected": [
+        {"object": "car", "risk_level": "UNKNOWN", "distance_m": 0.6,
+         "distance_is_measured": true, "is_stale": false}
+      ]
+    },
+    {
+      "name": "stale_detection",
+      "description": "Fresh car plus a stale person (15 s older than frame): stale one UNKNOWN+flagged, fresh one unaffected.",
+      "endpoint": "/analyze-frame",
+      "payload": {
+        "frame_id": "mock-stale-001",
+        "timestamp": 100.0,
+        "detections": [
+          {"object_name": "car", "confidence": 0.9, "distance_m": 0.5,
+           "distance_source": "sensor", "tracking_id": 1, "timestamp": 99.0},
+          {"object_name": "person", "confidence": 0.9, "distance_m": 0.5,
+           "distance_source": "sensor", "tracking_id": 2, "timestamp": 85.0}
+        ]
+      },
+      "expected_status": 200,
+      "expected": [
+        {"object": "car", "risk_level": "HIGH", "is_stale": false},
+        {"object": "person", "risk_level": "UNKNOWN", "is_stale": true}
+      ],
+      "expected_frame": {"timestamp": 100.0, "stale_detection_count": 1,
+                         "detection_count": 2}
+    },
+    {
+      "name": "empty_frame",
+      "description": "Valid frame where nothing was detected.",
+      "endpoint": "/analyze-frame",
+      "payload": {"frame_id": "mock-empty-001", "timestamp": 42.0, "detections": []},
+      "expected_status": 200,
+      "expected": [],
+      "expected_frame": {"timestamp": 42.0, "stale_detection_count": 0,
+                         "detection_count": 0}
+    },
+    {
+      "name": "multiple_detections",
+      "description": "One frame mixing HIGH / MEDIUM / LOW / UNKNOWN detections.",
+      "endpoint": "/analyze-frame",
+      "payload": {
+        "frame_id": "mock-multi-001",
+        "timestamp": 50.0,
+        "detections": [
+          {"object_name": "person", "confidence": 0.95, "distance_m": 0.5,
+           "distance_source": "sensor", "tracking_id": 1, "timestamp": 49.9},
+          {"object_name": "car", "confidence": 0.9, "distance_m": 4.0,
+           "distance_source": "estimated", "tracking_id": 2, "timestamp": 49.8},
+          {"object_name": "chair", "confidence": 0.9, "distance_m": 6.0,
+           "distance_source": "sensor", "tracking_id": 3, "timestamp": 49.9},
+          {"object_name": "truck", "confidence": 0.9, "distance_m": null,
+           "tracking_id": 4, "timestamp": 49.7}
+        ]
+      },
+      "expected_status": 200,
+      "expected": [
+        {"object": "person", "risk_level": "HIGH", "distance_is_measured": true},
+        {"object": "car", "risk_level": "MEDIUM", "distance_is_measured": false},
+        {"object": "chair", "risk_level": "LOW", "distance_is_measured": true},
+        {"object": "truck", "risk_level": "UNKNOWN", "distance_m": null}
+      ],
+      "expected_frame": {"detection_count": 4, "stale_detection_count": 0}
+    },
+    {
+      "name": "unknown_distance_source",
+      "description": "Close person whose distance is labelled unknown-source: echoed but not trusted.",
+      "endpoint": "/analyze-frame",
+      "payload": {
+        "frame_id": "mock-unknown-src-001",
+        "timestamp": 60.0,
+        "detections": [
+          {"object_name": "person", "confidence": 0.9, "distance_m": 0.4,
+           "distance_source": "unknown", "tracking_id": 6, "timestamp": 59.9}
+        ]
+      },
+      "expected_status": 200,
+      "expected": [
+        {"object": "person", "risk_level": "UNKNOWN", "distance_m": 0.4,
+         "distance_source": "unknown", "distance_is_measured": false}
+      ]
+    },
+    {
+      "name": "duplicate_tracking_id_rejected",
+      "description": "Same tracking_id twice in one frame: HTTP 422.",
+      "endpoint": "/analyze-frame",
+      "payload": {
+        "frame_id": "mock-dup-001",
+        "timestamp": 70.0,
+        "detections": [
+          {"object_name": "car", "confidence": 0.9, "distance_m": 1.0,
+           "tracking_id": 7, "timestamp": 69.9},
+          {"object_name": "car", "confidence": 0.9, "distance_m": 2.0,
+           "tracking_id": 7, "timestamp": 69.9}
+        ]
+      },
+      "expected_status": 422
+    },
+    {
+      "name": "invalid_bounding_box_rejected",
+      "description": "Bounding box ending before it starts: HTTP 422.",
+      "endpoint": "/analyze-frame",
+      "payload": {
+        "frame_id": "mock-badbox-001",
+        "detections": [
+          {"object_name": "car", "confidence": 0.9, "distance_m": 1.0,
+           "bounding_box": {"x_min": 100, "y_min": 0, "x_max": 10, "y_max": 10}}
+        ]
+      },
+      "expected_status": 422
+    },
+    {
+      "name": "confidence_out_of_range_rejected",
+      "description": "Confidence above 1: HTTP 422.",
+      "endpoint": "/analyze-frame",
+      "payload": {
+        "frame_id": "mock-badconf-001",
+        "detections": [
+          {"object_name": "dog", "confidence": 1.4, "distance_m": 1.0}
+        ]
+      },
+      "expected_status": 422
+    }
+  ]
+}

@@ -189,3 +189,135 @@ def test_existing_routes_still_work():
         json={"object_name": "car", "confidence": 0.9, "distance_m": 4.0},
     )
     assert resp.status_code == 200
+
+
+# --- Priority 3: dependency failures, image safety, Reader reuse -----------------
+
+def test_ocr_endpoint_missing_dependencies_is_structured_503(monkeypatch):
+    # Simulate OpenCV/OCR stack absent: importing backend.ocr fails.
+    import sys
+
+    monkeypatch.setitem(sys.modules, "backend.ocr", None)
+    response = client.post(
+        "/ocr",
+        files={"file": ("sign.jpg", jpeg_bytes_of(synthetic_image()), "image/jpeg")},
+    )
+    assert response.status_code == 503, response.text
+    body = response.json()
+    assert body["status"] == "unavailable"
+    assert body["recognized_text"] == ""          # never fabricated text
+    assert body["should_read_aloud"] is False
+
+
+def test_ocr_endpoint_missing_upload_field_is_422():
+    assert client.post("/ocr").status_code == 422
+
+
+def test_ocr_endpoint_upload_over_5mb_is_413():
+    oversized = b"\xff\xd8" + b"x" * (5 * 1024 * 1024)
+    response = client.post(
+        "/ocr", files={"file": ("big.jpg", oversized, "image/jpeg")}
+    )
+    assert response.status_code == 413
+
+
+def test_ocr_endpoint_empty_file_is_422(fake_ocr):
+    response = client.post(
+        "/ocr", files={"file": ("empty.jpg", b"", "image/jpeg")}
+    )
+    assert response.status_code == 422
+
+
+def test_ocr_endpoint_decoded_too_many_pixels_is_413(fake_ocr, monkeypatch):
+    import backend.ocr as ocr_module
+
+    monkeypatch.setattr(ocr_module, "MAX_IMAGE_PIXELS", 5_000, raising=False)
+    response = client.post(
+        "/ocr",
+        files={"file": ("sign.jpg", jpeg_bytes_of(synthetic_image(120, 60)),
+                        "image/jpeg")},
+    )
+    assert response.status_code == 413, response.text
+
+
+def test_ocr_endpoint_decoded_too_wide_is_413(fake_ocr, monkeypatch):
+    import backend.ocr as ocr_module
+
+    monkeypatch.setattr(ocr_module, "MAX_IMAGE_WIDTH_PX", 50, raising=False)
+    response = client.post(
+        "/ocr",
+        files={"file": ("sign.jpg", jpeg_bytes_of(synthetic_image(120, 60)),
+                        "image/jpeg")},
+    )
+    assert response.status_code == 413, response.text
+
+
+def test_decode_image_rejects_oversized_dimensions(monkeypatch):
+    import backend.ocr as ocr_module
+    from backend.ocr import ImageTooLargeError, decode_image
+
+    monkeypatch.setattr(ocr_module, "MAX_IMAGE_PIXELS", 5_000, raising=False)
+    with pytest.raises(ImageTooLargeError):
+        decode_image(jpeg_bytes_of(synthetic_image(120, 60)))
+
+
+def _install_fake_easyocr(monkeypatch, constructions, delay=0.0):
+    """Fake easyocr module counting Reader constructions."""
+    import sys
+    import time
+    import types
+
+    fake = types.ModuleType("easyocr")
+
+    class FakeReader:
+        def __init__(self, *args, **kwargs):
+            constructions.append(1)
+            if delay:
+                time.sleep(delay)
+
+        def readtext(self, image):
+            return [(None, "EXIT", 0.95)]
+
+    fake.Reader = FakeReader
+    monkeypatch.setitem(sys.modules, "easyocr", fake)
+    monkeypatch.setattr(EasyOcrEngine, "_reader", None, raising=False)
+    return fake
+
+
+def test_easyocr_reader_reused_across_instances(monkeypatch):
+    constructions = []
+    _install_fake_easyocr(monkeypatch, constructions)
+    first = EasyOcrEngine().extract_words(synthetic_image())
+    second = EasyOcrEngine().extract_words(synthetic_image())
+    assert [w.text for w in first] == ["EXIT"]
+    assert [w.text for w in second] == ["EXIT"]
+    assert len(constructions) == 1
+
+
+def test_easyocr_reader_created_once_under_concurrency(monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+
+    constructions = []
+    _install_fake_easyocr(monkeypatch, constructions, delay=0.05)
+    image = synthetic_image()
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        results = list(pool.map(
+            lambda _: EasyOcrEngine().extract_words(image), range(8)
+        ))
+    assert all([w.text for w in r] == ["EXIT"] for r in results)
+    assert len(constructions) == 1
+
+
+def test_ocr_endpoint_unexpected_programming_error_is_500_not_503(monkeypatch):
+    class BuggyEngine:
+        def extract_words(self, image):
+            raise RuntimeError("simulated programming bug")
+
+    monkeypatch.setattr(main_module, "get_ocr_engine", lambda: BuggyEngine())
+    strict_client = TestClient(app, raise_server_exceptions=False)
+    response = strict_client.post(
+        "/ocr",
+        files={"file": ("sign.jpg", jpeg_bytes_of(synthetic_image()), "image/jpeg")},
+    )
+    # A bug must surface as 500, never be disguised as "engine unavailable".
+    assert response.status_code == 500

@@ -6,8 +6,17 @@ from typing import Optional
 from backend.risk_assessment import ALLOWED_DISTANCE_SOURCES
 
 
+# --- Request limits (Member 3 hardening) ---------------------------------------
+# A single camera frame cannot credibly contain more detections than
+# this; longer identifiers/names are producer bugs, not data. Requests
+# exceeding these limits are rejected with HTTP 422 before scoring.
+MAX_DETECTIONS_PER_FRAME = 100
+MAX_FRAME_ID_LENGTH = 128
+MAX_OBJECT_NAME_LENGTH = 128
+
+
 class DetectionInput(BaseModel):
-    object_name: str = Field(min_length=1)
+    object_name: str = Field(min_length=1, max_length=MAX_OBJECT_NAME_LENGTH)
     confidence: float = Field(ge=0, le=1, allow_inf_nan=False)
     distance_m: Optional[float] = Field(default=None, ge=0, allow_inf_nan=False)
     # Where distance_m came from: sensor | estimated | unknown.
@@ -79,6 +88,12 @@ class FrameDetectionInput(DetectionInput):
 
     tracking_id: Optional[int] = Field(default=None, ge=0)  # e.g. ByteTrack id
     bounding_box: Optional[BoundingBox] = None
+    # Fraction of this object overlapping potentially walkable ground
+    # (Member 1 segmentation, Part 4/6). Optional: absent = path
+    # relation unknown (never assumed outside-path or safe).
+    path_overlap_fraction: Optional[float] = Field(
+        default=None, ge=0, le=1, allow_inf_nan=False
+    )
     # Seconds on the producing pipeline's clock (relative or epoch --
     # staleness is judged WITHIN a frame, never against wall-clock,
     # so the two producers must use the same clock). These fields
@@ -149,14 +164,42 @@ class FrameAnalysisRequest(BaseModel):
     may appear at most once per frame (HTTP 422 otherwise).
     """
 
-    frame_id: str = Field(min_length=1)
+    frame_id: str = Field(min_length=1, max_length=MAX_FRAME_ID_LENGTH)
     # Frame capture time, seconds on the same clock as detection
     # timestamps. Optional for old clients; when absent, staleness is
     # judged against the newest detection timestamp in the frame.
     timestamp: Optional[float] = Field(
         default=None, ge=0, allow_inf_nan=False
     )
-    detections: list[FrameDetectionInput] = Field(default_factory=list)
+    detections: list[FrameDetectionInput] = Field(
+        default_factory=list, max_length=MAX_DETECTIONS_PER_FRAME
+    )
+    # Perception processing time for this frame (Member 1), echoed
+    # into scene metadata for Member 4. Optional metadata only.
+    perception_processing_ms: Optional[float] = Field(
+        default=None, ge=0, allow_inf_nan=False
+    )
+    # Walkability segmentation reliability for this frame (Member 1):
+    # high | moderate | low | unavailable | unknown. When low/
+    # unavailable/unknown, producer-supplied path_overlap_fraction
+    # values are discarded to unknown by the backend (defence in
+    # depth -- unreliable segmentation never yields path claims).
+    # Optional for legacy clients (absent = trust supplied overlap,
+    # preserving prior behaviour).
+    walkability_reliability: Optional[str] = None
+
+    @field_validator("walkability_reliability")
+    @classmethod
+    def normalize_walkability_reliability(cls, value: Optional[str]) -> Optional[str]:
+        if value is None:
+            return None
+        cleaned = value.strip().lower()
+        if cleaned not in {"high", "moderate", "low", "unavailable", "unknown"}:
+            raise ValueError(
+                "walkability_reliability must be one of "
+                "high|moderate|low|unavailable|unknown"
+            )
+        return cleaned
 
     @field_validator("frame_id")
     @classmethod
@@ -210,6 +253,48 @@ class ProcessedDetectionResponse(DetectionRiskResponse):
     bounding_box: Optional[BoundingBox] = None
     timestamp: Optional[float] = None
     is_stale: bool = False
+    # Path-centric danger intelligence (Part 6, additive):
+    # path_overlap_fraction echoes the producer's walkability
+    # overlap (None = unknown); path_status classifies it
+    # (blocking|partial|outside_path|unknown); warning_priority is
+    # 1 (act first) .. 4 for Member 4; uncertainty is True whenever
+    # the risk could not be established (UNKNOWN/stale).
+    path_overlap_fraction: Optional[float] = None
+    path_status: str = "unknown"
+    warning_priority: int = Field(default=4, ge=1, le=4)
+    uncertainty: bool = False
+
+
+class SceneMetadataResponse(BaseModel):
+    """Raw scene counts for Member 4 (no cognitive logic here)."""
+
+    object_count: int = Field(default=0, ge=0)
+    path_obstruction_count: int = Field(default=0, ge=0)
+    unknown_risk_count: int = Field(default=0, ge=0)
+    stale_detection_count: int = Field(default=0, ge=0)
+    untracked_count: int = Field(default=0, ge=0)
+    average_confidence: Optional[float] = None
+    path_unknown_fraction: Optional[float] = None
+    perception_processing_ms: Optional[float] = None
+
+
+class RiskTrendResponse(BaseModel):
+    """Per-tracking-id trend report vs the previous frame."""
+
+    trends: dict[str, str] = Field(default_factory=dict)
+    disappeared: list[int] = Field(default_factory=list)
+    stale_observations: list[int] = Field(default_factory=list)
+    untracked_count: int = Field(default=0, ge=0)
+
+
+class PredictionResponse(BaseModel):
+    """Motion prediction; velocity/TTC only when justified (Part 6.3)."""
+
+    status: str = "unknown"
+    velocity_mps: Optional[float] = None
+    time_to_collision_s: Optional[float] = None
+    reliability: str = "insufficient"
+    reason: str = "insufficient data"
 
 
 class FrameAnalysisResponse(BaseModel):
@@ -225,6 +310,10 @@ class FrameAnalysisResponse(BaseModel):
     processed_detections: list[ProcessedDetectionResponse]
     timestamp: Optional[float] = None
     stale_detection_count: int = Field(default=0, ge=0)
+    # Part 6 additive intelligence (all defaulted for old clients):
+    scene_metadata: SceneMetadataResponse = Field(default_factory=SceneMetadataResponse)
+    risk_trend: RiskTrendResponse = Field(default_factory=RiskTrendResponse)
+    predictions: dict[str, PredictionResponse] = Field(default_factory=dict)
 
 
 # --- Phase 9: road safety (POST /road-safety) ---------------------------------
@@ -257,11 +346,13 @@ class RoadFrameDetectionInput(FrameDetectionInput):
 class RoadSafetyRequest(BaseModel):
     """One camera frame for road interpretation. Detections MAY be empty."""
 
-    frame_id: str = Field(min_length=1)
+    frame_id: str = Field(min_length=1, max_length=MAX_FRAME_ID_LENGTH)
     timestamp: Optional[float] = Field(
         default=None, ge=0, allow_inf_nan=False
     )
-    detections: list[RoadFrameDetectionInput] = Field(default_factory=list)
+    detections: list[RoadFrameDetectionInput] = Field(
+        default_factory=list, max_length=MAX_DETECTIONS_PER_FRAME
+    )
 
     @field_validator("frame_id")
     @classmethod

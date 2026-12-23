@@ -140,3 +140,64 @@ def test_schema_strips_object_name():
 
     parsed = DetectionInput(object_name="  car  ", confidence=0.9, distance_m=1.0)
     assert parsed.object_name == "car"
+
+
+# --- Priority 1 safety fix: finite-number validation for direct callers ---------
+# Invalid/NaN/infinite/boolean/malformed numerics must raise ValueError
+# (clear explanation) -- never silently classify as LOW (or anything).
+
+@pytest.mark.parametrize("bad_distance", [float("nan"), float("inf"), float("-inf")])
+def test_nonfinite_distance_raises_value_error(bad_distance):
+    with pytest.raises(ValueError, match="finite"):
+        assess_risk("car", 0.9, bad_distance)
+
+
+@pytest.mark.parametrize("bad_confidence", [float("nan"), float("inf"), float("-inf")])
+def test_nonfinite_confidence_raises_value_error(bad_confidence):
+    with pytest.raises(ValueError, match="finite"):
+        assess_risk("car", bad_confidence, 1.0)
+
+
+@pytest.mark.parametrize("bad_confidence", [True, False])
+def test_boolean_confidence_raises_value_error(bad_confidence):
+    # bool is a subclass of int (True == 1.0): must not be accepted as a score.
+    with pytest.raises(ValueError, match="boolean"):
+        assess_risk("car", bad_confidence, 0.5)
+
+
+@pytest.mark.parametrize("bad_distance", [True, False])
+def test_boolean_distance_raises_value_error(bad_distance):
+    # False == 0.0 would otherwise score HIGH: must be rejected outright.
+    with pytest.raises(ValueError, match="boolean"):
+        assess_risk("car", 0.9, bad_distance)
+
+
+@pytest.mark.parametrize("bad_confidence", ["0.9", None, [0.9], {"score": 0.9}])
+def test_malformed_confidence_raises_value_error(bad_confidence):
+    with pytest.raises(ValueError, match="finite"):
+        assess_risk("car", bad_confidence, 1.0)
+
+
+@pytest.mark.parametrize("bad_distance", ["1.0", [1.0], {"metres": 1.0}])
+def test_malformed_distance_raises_value_error(bad_distance):
+    with pytest.raises(ValueError, match="finite"):
+        assess_risk("car", 0.9, bad_distance)
+
+
+def test_valid_int_numerics_still_accepted():
+    # Plain ints are finite numbers: behaviour for valid inputs unchanged.
+    result = assess_risk("car", 1, 2)
+    assert result.risk_level == RiskLevel.HIGH  # vehicle within 2.5 m upgrade
+
+
+def test_missing_distance_still_unknown_not_an_error():
+    # None is the documented "unknown distance" case, distinct from malformed.
+    result = assess_risk("car", 0.9, None)
+    assert result.risk_level == RiskLevel.UNKNOWN
+    assert result.distance_m is None
+
+
+def test_estimated_semantics_preserved_after_finite_fix():
+    result = assess_risk("person", 0.9, 0.5, distance_source="estimated")
+    assert result.risk_level == RiskLevel.HIGH
+    assert result.distance_source == "estimated"
