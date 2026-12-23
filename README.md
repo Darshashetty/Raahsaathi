@@ -59,3 +59,65 @@ Member 1/2/3 adapter supplies frames. `HIGH`-risk alerts are always delivered
 immediately. Alert burden is an estimate of alert load, not a measurement of the
 user's mental state. Tone, vibration, and TextToSpeech delivery use Android APIs;
 physical delivery should be verified on a connected device.
+
+## Member 1 perception & Member 3 backend
+
+`perception/` is Member 1's AI perception layer (YOLO detection and instance
+segmentation, optional relative monocular depth, independent walkable-area
+segmentation, and adaptive inference scheduling — model loading is lazy and
+optional throughout). The Python backend (`backend/`) is Member 3's danger
+scoring service: it receives structured detections (Member 1) and
+tracking/distance data (Member 2), validates them, classifies risk
+(**HIGH / MEDIUM / LOW / UNKNOWN**), explains every result, and returns
+structured risk JSON plus scene/trend/prediction metadata for Member 4
+(alerting, above) and the Android app.
+
+> Safety note: risk thresholds in `backend/risk_assessment.py` are
+> configurable **prototype rules**, not validated safety thresholds.
+> Missing/unreliable distance always yields `UNKNOWN` — distance is
+> never invented, confidence is never treated as distance, estimated
+> distance is never labelled sensor-measured, and `UNKNOWN` must
+> never be treated as safe.
+
+### Member 3 endpoints
+
+| Route | Purpose |
+|---|---|
+| `GET /` | Service info |
+| `GET /health` | Health check |
+| `POST /detections` | Score one detection → risk + explanation |
+| `POST /analyze-frame` | Score one frame of detections (incl. `tracking_id`, `bounding_box`, `timestamp`, `path_overlap_fraction` passthrough) → per-detection risk results with path status, warning priority, uncertainty, risk trends, predictions and scene metadata |
+| `POST /ocr` | Manual text reading: OCR one uploaded still image → trusted text + confidence (HTTP 503 with `status: "unavailable"` when no OCR engine is installed; text is never invented) |
+| `POST /road-safety` | Road interpretation of one frame of already-assessed detections → hazards with uncertainty flags (never instructs crossing) |
+
+Frame reliability on `/analyze-frame` and `/road-safety`: duplicate
+`tracking_id`s within a frame are rejected (HTTP 422), stale detections are
+forced to `UNKNOWN` risk instead of being treated as current, and
+path-overlap values from low/unavailable-reliability segmentation are
+discarded to unknown. See
+[docs/member-integration-contract.md](docs/member-integration-contract.md)
+for the Member 1/2 producer contract and Member 4 consumption fields.
+
+### Run & test the backend (Windows PowerShell)
+
+```powershell
+cd C:\Users\hmegh\Raahsaathi
+.\venv\Scripts\Activate.ps1
+python -m uvicorn backend.main:app --reload --port 8001
+python -m pytest tests\ -q
+```
+
+Swagger UI: <http://127.0.0.1:8001/docs>
+
+### Backend layout
+
+```
+backend/                Member 3 FastAPI app + danger engine + road safety + OCR
+perception/             Member 1 detection/segmentation/depth/walkability/scheduler
+member2_tracking/       Member 2 tracking (see Member 2 section above)
+tests/                  pytest suites (backend, perception, danger intelligence, mocks)
+mock_data/              Mock Member 1/2 JSON scenarios for integration testing
+tools/                  Validation/benchmark scripts + mock ESP32-CAM server
+docs/                   Integration contracts and design notes
+requirements.txt        Backend dependencies (Member 3)
+```

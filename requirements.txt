@@ -1,0 +1,21 @@
+# RaahSaathi backend dependencies (Python 3.12.3)
+# Versions pinned to what is currently installed/tested in venv.
+fastapi==0.168.3
+uvicorn==0.58.0
+pydantic==2.14.4
+
+# OCR endpoint (POST /ocr): backend/ocr.py top-level imports cv2/numpy;
+# python-multipart is required by FastAPI/Starlette for UploadFile.
+# Versions pinned to what is currently installed/tested in venv.
+numpy==2.5.5
+opencv-python-headless==5.1.0.95
+python-multipart==0.0.37
+
+# Testing only (not needed to run the server)
+pytest==9.2.0
+httpx==0.29.0
+
+# NOTE: EasyOCR/PyTorch are intentionally NOT pinned here. backend.ocr
+# imports easyocr lazily and degrades to HTTP 503 "unavailable" without
+# it; add them on the branch/environment that actually runs a real OCR
+# engine. Ultralytics YOLO/ByteTrack belong to other members.

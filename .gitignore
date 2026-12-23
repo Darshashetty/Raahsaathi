@@ -1,3 +1,4 @@
+# Android / Gradle
 .gradle/
 .idea/
 .kotlin/
@@ -8,8 +9,34 @@ local.properties
 captures/
 *.apk
 *.aab
+
+# Virtual environment — never commit
+venv/
+.venv/
+env/
+
+# Python cache
 __pycache__/
 *.py[cod]
+*$py.class
+
+# Secrets / local config
+.env
+.env.*
+
+# Tooling / IDE
 .pytest_cache/
-.venv/
 *.egg-info/
+build/
+dist/
+.vscode/
+
+# OS files
+Thumbs.db
+Desktop.ini
+
+# Downloaded model weights / validation images (never commit)
+models/
+*.pt
+*.onnx
+*.engine
