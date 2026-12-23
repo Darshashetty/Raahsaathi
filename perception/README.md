@@ -25,6 +25,13 @@ accuracy: models must be benchmarked on target hardware first.
   `/analyze-frame` JSON. Metric `distance_m` comes **only** from
   Member 2 / a real sensor via `metric_distances`; relative depth
   is deliberately not converted into metres.
+- `member2_adapter.py` — `to_member2_detections(...)`,
+  `to_member2_frame_detections(...)`, `PerceptionFrameDetector`:
+  converts a `PerceptionResult` into Member 2 `Detection` objects
+  for ByteTrack, reusing the same single pipeline run (no second
+  YOLO inference, no fabricated tracking IDs — Member 2 assigns
+  those). Imported lazily; unavailable Member 2 raises
+  `PerceptionUnavailableError`.
 - `walkable.py` — independent semantic segmentation → walkability
   mask + fractions/reliability and per-object `path_overlap_fraction`.
   Unknown regions never count as safe; unavailable model → explicit

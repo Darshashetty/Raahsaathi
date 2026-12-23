@@ -12,6 +12,7 @@ import com.raahsaathi.app.domain.alerting.SceneComplexityEstimate
 import com.raahsaathi.app.domain.alerting.SceneComplexityLevel
 import com.raahsaathi.app.domain.contracts.DetectionResult
 import com.raahsaathi.app.domain.contracts.EnvironmentSignals
+import com.raahsaathi.app.domain.contracts.RiskInput
 import com.raahsaathi.app.domain.contracts.RiskResult
 import com.raahsaathi.app.domain.contracts.SafetyFrame
 import com.raahsaathi.app.domain.contracts.TrackResult
@@ -85,6 +86,7 @@ data class AppUiState(
 class AppViewModel(
     private val assistantRepository: MockAssistantRepository = MockAssistantRepository(),
     private val alertCoordinator: AlertCoordinator = AlertCoordinator(),
+    private val riskInput: RiskInput? = null,
 ) : ViewModel() {
     private val _state = MutableStateFlow(AppUiState())
     val state: StateFlow<AppUiState> = _state.asStateFlow()
@@ -240,6 +242,29 @@ class AppViewModel(
             risks = frame.risks,
             environment = frame.environment,
         )
+
+    /**
+     * Production path: fetch Member 3 risks via the injected
+     * [RiskInput] (e.g. BackendRiskGateway) and evaluate them with
+     * the existing coordinator (dedup/burden logic unchanged).
+     * With no backend configured, risks are empty -- the honest
+     * no-inputs state, NEVER a fabricated LOW/safe result.
+     * Call from a coroutine scope; the gateway itself performs
+     * network IO on Dispatchers.IO, never the main thread.
+     */
+    suspend fun evaluateBackendFrame(
+        detections: List<DetectionResult>,
+        tracks: List<TrackResult>,
+        environment: EnvironmentSignals = EnvironmentSignals(),
+    ): AlertPlan {
+        val risks = riskInput?.latestRisks() ?: emptyList()
+        return processSafetyFrame(
+            detections = detections,
+            tracks = tracks,
+            risks = risks,
+            environment = environment,
+        )
+    }
 
     fun resetSafetyMonitoring() {
         alertCoordinator.reset()
