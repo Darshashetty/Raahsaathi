@@ -36,14 +36,29 @@ import com.raahsaathi.app.ui.components.InfoCard
 import com.raahsaathi.app.ui.components.RaahSaathiBackground
 import com.raahsaathi.app.ui.components.ScreenHeader
 import com.raahsaathi.app.ui.components.SectionLabel
+import com.raahsaathi.app.domain.alerting.AlertBurdenLevel
+import com.raahsaathi.app.domain.alerting.SceneComplexityLevel
 import com.raahsaathi.app.ui.components.SettingsRow
 import com.raahsaathi.app.ui.components.StatusPill
+import com.raahsaathi.app.ui.viewmodel.SafetyMonitoringState
+import kotlin.math.roundToInt
 
 @Composable
 fun SafetyMonitoringScreen(
+    state: SafetyMonitoringState,
     onOpenSettings: () -> Unit,
     onBack: () -> Unit,
 ) {
+    val heroDescription = if (state.hasReceivedFrame) {
+        "Monitoring active. Scene complexity is " +
+            "${state.sceneComplexity.level.prettyLabel()} at " +
+            "${state.sceneComplexity.score.percentage()}. " +
+            "Estimated alert burden is ${state.alertBurden.level.prettyLabel()} at " +
+            "${state.alertBurden.score.percentage()}. This is an estimate of alert load, " +
+            "not a measurement of your mental state."
+    } else {
+        "Monitoring paused. Camera and smart glasses are not connected. No live detection is active."
+    }
     RaahSaathiBackground {
         Column(
             modifier = Modifier
@@ -62,8 +77,7 @@ fun SafetyMonitoringScreen(
                 modifier = Modifier
                     .fillMaxWidth()
                     .semantics {
-                        contentDescription =
-                            "Monitoring paused. Camera and smart glasses are not connected. No live detection is active."
+                        contentDescription = heroDescription
                     },
             ) {
                 Column(
@@ -86,24 +100,66 @@ fun SafetyMonitoringScreen(
                         }
                     }
                     Text(
-                        "Monitoring paused",
+                        if (state.hasReceivedFrame) "Monitoring active" else "Monitoring paused",
                         style = MaterialTheme.typography.headlineSmall,
                         color = MaterialTheme.colorScheme.onSurface,
                         textAlign = TextAlign.Center,
                         modifier = Modifier.semantics { heading() },
                     )
                     StatusPill(
-                        text = "Detection not active",
-                        dotColor = MaterialTheme.colorScheme.outline,
-                        containerColor = MaterialTheme.colorScheme.surfaceVariant,
-                        contentColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                        text = if (state.hasReceivedFrame) {
+                            "External inputs active"
+                        } else {
+                            "Detection not active"
+                        },
+                        dotColor = if (state.hasReceivedFrame) {
+                            MaterialTheme.colorScheme.primary
+                        } else {
+                            MaterialTheme.colorScheme.outline
+                        },
+                        containerColor = if (state.hasReceivedFrame) {
+                            MaterialTheme.colorScheme.primaryContainer
+                        } else {
+                            MaterialTheme.colorScheme.surfaceVariant
+                        },
+                        contentColor = if (state.hasReceivedFrame) {
+                            MaterialTheme.colorScheme.primary
+                        } else {
+                            MaterialTheme.colorScheme.onSurfaceVariant
+                        },
                     )
                     Text(
-                        "Camera and smart glasses are not connected, so hazards in your surroundings cannot be detected yet.",
+                        if (state.hasReceivedFrame) {
+                            "Hazard alerts are produced from detection, tracking and risk results supplied by the connected modules."
+                        } else {
+                            "Camera and smart glasses are not connected, so hazards in your surroundings cannot be detected yet."
+                        },
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         textAlign = TextAlign.Center,
                     )
+                    if (state.hasReceivedFrame) {
+                        Text(
+                            "Scene complexity: ${state.sceneComplexity.level.prettyLabel()} (${state.sceneComplexity.score.percentage()})",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurface,
+                            textAlign = TextAlign.Center,
+                        )
+                        Text(
+                            "Estimated alert burden: ${state.alertBurden.level.prettyLabel()} (${state.alertBurden.score.percentage()}) · estimate only, not a measurement of your mental state",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            textAlign = TextAlign.Center,
+                        )
+                        if (state.deliveredAlertCount > 0) {
+                            Text(
+                                "Alerts delivered this session: ${state.deliveredAlertCount}",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                textAlign = TextAlign.Center,
+                            )
+                        }
+                    }
                 }
             }
 
@@ -119,7 +175,8 @@ fun SafetyMonitoringScreen(
                 SettingsRow(
                     icon = Icons.Filled.Security,
                     title = "Live hazard detection",
-                    value = "Unavailable in this build",
+                    value = if (state.hasReceivedFrame) "External inputs active" else "Not receiving inputs",
+                    supporting = "Detection, tracking and risk results from connected modules",
                     enabled = false,
                 )
                 GroupedDivider()
@@ -136,17 +193,36 @@ fun SafetyMonitoringScreen(
                 horizontalArrangement = Arrangement.spacedBy(12.dp),
             ) {
                 InfoCard(
-                    title = "No live detection",
-                    message = "This screen does not watch your surroundings and will not alert you to obstacles.",
+                    title = if (state.hasReceivedFrame) "Inputs received" else "No live detection",
+                    message = if (state.hasReceivedFrame) {
+                        "Scene complexity and estimated alert burden are derived from detector, tracker and risk-engine outputs."
+                    } else {
+                        "This screen does not watch your surroundings and will not alert you to obstacles."
+                    },
                     icon = Icons.Filled.Info,
                     modifier = Modifier.weight(1f),
                 )
             }
             InfoCard(
-                title = "Alert preferences",
-                message = "Audio and vibration preferences can be adjusted in Settings. No sensor-driven alerts are active.",
+                title = "Alert burden estimate",
+                message = "Alert burden is an estimated alert load, not a measurement of your actual mental state. Critical HIGH-risk warnings are always delivered immediately.",
                 icon = Icons.Filled.Vibration,
             )
         }
     }
 }
+
+private fun SceneComplexityLevel.prettyLabel(): String = when (this) {
+    SceneComplexityLevel.CALM -> "calm"
+    SceneComplexityLevel.MODERATE -> "moderate"
+    SceneComplexityLevel.BUSY -> "busy"
+}
+
+private fun AlertBurdenLevel.prettyLabel(): String = when (this) {
+    AlertBurdenLevel.LOW -> "low"
+    AlertBurdenLevel.MODERATE -> "moderate"
+    AlertBurdenLevel.HIGH -> "high"
+}
+
+private fun Double.percentage(): String =
+    "${(coerceIn(0.0, 1.0) * 100).roundToInt()}%"

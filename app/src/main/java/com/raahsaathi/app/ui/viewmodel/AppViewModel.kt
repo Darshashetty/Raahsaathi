@@ -2,8 +2,24 @@ package com.raahsaathi.app.ui.viewmodel
 
 import androidx.lifecycle.ViewModel
 import com.raahsaathi.app.data.MockAssistantRepository
+import com.raahsaathi.app.domain.alerting.AlertBurdenEstimate
+import com.raahsaathi.app.domain.alerting.AlertBurdenLevel
+import com.raahsaathi.app.domain.alerting.AlertCoordinator
+import com.raahsaathi.app.domain.alerting.AlertDecision
+import com.raahsaathi.app.domain.alerting.AlertPlan
+import com.raahsaathi.app.domain.alerting.AlertPreferences
+import com.raahsaathi.app.domain.alerting.SceneComplexityEstimate
+import com.raahsaathi.app.domain.alerting.SceneComplexityLevel
+import com.raahsaathi.app.domain.contracts.DetectionResult
+import com.raahsaathi.app.domain.contracts.EnvironmentSignals
+import com.raahsaathi.app.domain.contracts.RiskResult
+import com.raahsaathi.app.domain.contracts.SafetyFrame
+import com.raahsaathi.app.domain.contracts.TrackResult
+import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 
 enum class AssistantPhase {
@@ -34,6 +50,22 @@ data class EmergencyContact(
     val phoneNumber: String,
 )
 
+data class SafetyMonitoringState(
+    val hasReceivedFrame: Boolean = false,
+    val sceneComplexity: SceneComplexityEstimate = SceneComplexityEstimate(
+        score = 0.0,
+        level = SceneComplexityLevel.CALM,
+        objectCount = 0,
+        classCount = 0,
+    ),
+    val alertBurden: AlertBurdenEstimate = AlertBurdenEstimate(
+        score = 0.0,
+        level = AlertBurdenLevel.LOW,
+    ),
+    val lastDeliveredAlert: AlertDecision? = null,
+    val deliveredAlertCount: Int = 0,
+)
+
 data class AppUiState(
     val language: AppLanguage = AppLanguage.ENGLISH,
     val audioAlertsEnabled: Boolean = true,
@@ -47,13 +79,18 @@ data class AppUiState(
     val locationConsentGranted: Boolean = false,
     val companionOnboardingAcknowledged: Boolean = false,
     val emergencyContacts: List<EmergencyContact> = emptyList(),
+    val safetyMonitoring: SafetyMonitoringState = SafetyMonitoringState(),
 )
 
 class AppViewModel(
     private val assistantRepository: MockAssistantRepository = MockAssistantRepository(),
+    private val alertCoordinator: AlertCoordinator = AlertCoordinator(),
 ) : ViewModel() {
     private val _state = MutableStateFlow(AppUiState())
     val state: StateFlow<AppUiState> = _state.asStateFlow()
+
+    private val _alertEvents = MutableSharedFlow<AlertDecision>(extraBufferCapacity = 16)
+    val alertEvents: SharedFlow<AlertDecision> = _alertEvents.asSharedFlow()
 
     fun selectLanguage(language: AppLanguage) {
         update { copy(language = language) }
@@ -160,6 +197,55 @@ class AppViewModel(
             )
         }
         return true
+    }
+
+    fun processSafetyFrame(
+        detections: List<DetectionResult>,
+        tracks: List<TrackResult>,
+        risks: List<RiskResult>,
+        environment: EnvironmentSignals = EnvironmentSignals(),
+    ): AlertPlan {
+        val current = _state.value
+        val plan = alertCoordinator.evaluateFrame(
+            detections = detections,
+            tracks = tracks,
+            risks = risks,
+            environment = environment,
+            preferences = AlertPreferences(
+                audioEnabled = current.audioAlertsEnabled,
+                vibrationEnabled = current.vibrationEnabled,
+            ),
+        )
+        val previous = current.safetyMonitoring
+        val deliveredCount = previous.deliveredAlertCount + plan.delivered.size
+        update {
+            copy(
+                safetyMonitoring = SafetyMonitoringState(
+                    hasReceivedFrame = true,
+                    sceneComplexity = plan.sceneComplexity,
+                    alertBurden = plan.alertBurden,
+                    lastDeliveredAlert = plan.primary ?: previous.lastDeliveredAlert,
+                    deliveredAlertCount = deliveredCount,
+                ),
+            )
+        }
+        plan.delivered.forEach { _alertEvents.tryEmit(it) }
+        return plan
+    }
+
+    fun processSafetyFrame(frame: SafetyFrame): AlertPlan =
+        processSafetyFrame(
+            detections = frame.detections,
+            tracks = frame.tracks,
+            risks = frame.risks,
+            environment = frame.environment,
+        )
+
+    fun resetSafetyMonitoring() {
+        alertCoordinator.reset()
+        update {
+            copy(safetyMonitoring = SafetyMonitoringState())
+        }
     }
 
     private inline fun update(transform: AppUiState.() -> AppUiState) {

@@ -45,6 +45,7 @@ import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
+import com.raahsaathi.app.ui.alerts.AlertDeliveryController
 import com.raahsaathi.app.ui.components.RaahSaathiScaffold
 import com.raahsaathi.app.ui.screens.AccessibleHomeScreen
 import com.raahsaathi.app.ui.screens.AccessibleSettingsScreen
@@ -74,6 +75,7 @@ import com.raahsaathi.app.ui.viewmodel.AssistantPhase
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
+import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.launch
 
 @Composable
@@ -90,13 +92,34 @@ fun RaahSaathiNavHost(
     val ttsController = remember(context) {
         TextToSpeechController(context) { isReady -> ttsReady = isReady }
     }
+    val alertDeliveryController = remember(context) {
+        AlertDeliveryController(context)
+    }
 
-    DisposableEffect(ttsController) {
-        onDispose { ttsController.close() }
+    DisposableEffect(ttsController, alertDeliveryController) {
+        onDispose {
+            alertDeliveryController.close()
+            ttsController.close()
+        }
+    }
+
+    LaunchedEffect(appViewModel, alertDeliveryController) {
+        appViewModel.alertEvents.collect { decision ->
+            alertDeliveryController.deliver(
+                decision = decision,
+                language = appViewModel.state.value.language,
+                ttsController = ttsController,
+            )
+        }
     }
 
     val currentEntry by navController.currentBackStackEntryAsState()
     val destination = AppDestination.fromRoute(currentEntry?.destination?.route)
+    LaunchedEffect(destination) {
+        if (destination != AppDestination.SafetyMonitoring) {
+            appViewModel.resetSafetyMonitoring()
+        }
+    }
     val snackbarHostState = remember { SnackbarHostState() }
     val scope = rememberCoroutineScope()
 
@@ -449,6 +472,7 @@ fun RaahSaathiNavHost(
                             )
 
                             AppDestination.SafetyMonitoring -> SafetyMonitoringScreen(
+                                state = state.safetyMonitoring,
                                 onOpenSettings = {
                                     navController.navigate(AppDestination.AccessibleSettings.route)
                                 },

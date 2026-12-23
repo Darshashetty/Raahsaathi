@@ -25,3 +25,19 @@ Camera OCR, object detection, Bluetooth glasses control, location collection
 or sharing, caregiver authentication, backend calls, and automatic SOS
 notifications are not integrated. The SOS flow only opens the phone dialer for
 the user to place a call.
+
+## Member 4 safety integration
+
+Member 4 adds the Android-side safety alerting layer: scene-complexity
+estimation, estimated alert burden, adaptive speech/vibration policy, alert
+prioritisation, duplicate suppression, and critical-alert delivery. It consumes
+Member 1–3 data through Kotlin contracts and does not call invented endpoints or
+generate fake detections. See
+[docs/member4-integration.md](docs/member4-integration.md) for input contracts,
+scoring details, and integration guidance.
+
+Safety monitoring stays in an honest “not receiving inputs” state until a
+Member 1/2/3 adapter supplies frames. `HIGH`-risk alerts are always delivered
+immediately. Alert burden is an estimate of alert load, not a measurement of the
+user's mental state. Tone, vibration, and TextToSpeech delivery use Android APIs;
+physical delivery should be verified on a connected device.
