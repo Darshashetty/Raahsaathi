@@ -1,0 +1,168 @@
+package com.raahsaathi.app.ui.viewmodel
+
+import androidx.lifecycle.ViewModel
+import com.raahsaathi.app.data.MockAssistantRepository
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+
+enum class AssistantPhase {
+    IDLE,
+    LISTENING,
+    PROCESSING,
+    SPEAKING,
+    ERROR,
+}
+
+enum class AppLanguage(
+    val label: String,
+    val languageTag: String,
+) {
+    ENGLISH("English", "en"),
+    HINDI("Hindi", "hi"),
+    KANNADA("Kannada", "kn"),
+    MARATHI("Marathi", "mr"),
+}
+
+enum class CameraSource(val label: String) {
+    SMART_GLASSES("Smart glasses camera"),
+    PHONE("Phone camera"),
+}
+
+data class EmergencyContact(
+    val name: String,
+    val phoneNumber: String,
+)
+
+data class AppUiState(
+    val language: AppLanguage = AppLanguage.ENGLISH,
+    val audioAlertsEnabled: Boolean = true,
+    val vibrationEnabled: Boolean = true,
+    val cameraSource: CameraSource = CameraSource.SMART_GLASSES,
+    val assistantPhase: AssistantPhase = AssistantPhase.IDLE,
+    val assistantRequest: String = "",
+    val assistantResponse: String = "",
+    val assistantNavigationRoute: String? = null,
+    val assistantError: String? = null,
+    val locationConsentGranted: Boolean = false,
+    val companionOnboardingAcknowledged: Boolean = false,
+    val emergencyContacts: List<EmergencyContact> = emptyList(),
+)
+
+class AppViewModel(
+    private val assistantRepository: MockAssistantRepository = MockAssistantRepository(),
+) : ViewModel() {
+    private val _state = MutableStateFlow(AppUiState())
+    val state: StateFlow<AppUiState> = _state.asStateFlow()
+
+    fun selectLanguage(language: AppLanguage) {
+        update { copy(language = language) }
+    }
+
+    fun setAudioAlertsEnabled(enabled: Boolean) {
+        update { copy(audioAlertsEnabled = enabled) }
+    }
+
+    fun setVibrationEnabled(enabled: Boolean) {
+        update { copy(vibrationEnabled = enabled) }
+    }
+
+    fun selectCameraSource(source: CameraSource) {
+        update { copy(cameraSource = source) }
+    }
+
+    fun startListening() {
+        update {
+            copy(
+                assistantPhase = AssistantPhase.LISTENING,
+                assistantError = null,
+                assistantNavigationRoute = null,
+            )
+        }
+    }
+
+    fun acceptRecognizedRequest(request: String) {
+        if (request.isBlank()) {
+            update {
+                copy(
+                    assistantPhase = AssistantPhase.ERROR,
+                    assistantError = "No speech was recognized. Please try again.",
+                )
+            }
+            return
+        }
+
+        val reply = assistantRepository.answerFor(request)
+        update {
+            copy(
+                assistantPhase = AssistantPhase.PROCESSING,
+                assistantRequest = request.trim(),
+                assistantResponse = reply.text,
+                assistantNavigationRoute = reply.navigationRoute,
+                assistantError = null,
+            )
+        }
+    }
+
+    fun beginSpeaking() {
+        if (_state.value.assistantPhase == AssistantPhase.PROCESSING) {
+            update { copy(assistantPhase = AssistantPhase.SPEAKING) }
+        }
+    }
+
+    fun finishSpeaking() {
+        if (_state.value.assistantPhase == AssistantPhase.SPEAKING) {
+            update { copy(assistantPhase = AssistantPhase.IDLE) }
+        }
+    }
+
+    fun clearAssistantNavigationRoute() {
+        update { copy(assistantNavigationRoute = null) }
+    }
+
+    fun stopAssistant() {
+        update {
+            copy(
+                assistantPhase = AssistantPhase.IDLE,
+                assistantError = null,
+            )
+        }
+    }
+
+    fun failAssistant(message: String) {
+        update {
+            copy(
+                assistantPhase = AssistantPhase.ERROR,
+                assistantError = message,
+            )
+        }
+    }
+
+    fun setLocationConsent(granted: Boolean) {
+        update { copy(locationConsentGranted = granted) }
+    }
+
+    fun acknowledgeCompanionNotice() {
+        update { copy(companionOnboardingAcknowledged = true) }
+    }
+
+    fun addEmergencyContact(name: String, phoneNumber: String): Boolean {
+        val cleanName = name.trim()
+        val cleanNumber = phoneNumber.trim()
+        if (cleanName.isEmpty() || cleanNumber.length < 3) return false
+
+        update {
+            copy(
+                emergencyContacts = emergencyContacts + EmergencyContact(
+                    name = cleanName,
+                    phoneNumber = cleanNumber,
+                ),
+            )
+        }
+        return true
+    }
+
+    private inline fun update(transform: AppUiState.() -> AppUiState) {
+        _state.value = _state.value.transform()
+    }
+}
